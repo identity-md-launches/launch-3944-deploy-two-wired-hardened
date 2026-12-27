@@ -51,6 +51,7 @@ contract RecoveryHandler is Test {
     uint256[7] private boundTo;
     mapping(address => WalletModel) private wallets;
     mapping(address => mapping(address => address)) private votes;
+    mapping(address => mapping(address => uint256)) private votedAt;
     uint256 private clock;
 
     // Reached outcomes, so a test can show the sequences are not vacuous.
@@ -60,6 +61,8 @@ contract RecoveryHandler is Test {
     uint256 public refusedExpired;
     uint256 public refusedAfterSnapshot;
     uint256 public expiredResets;
+    uint256 public repeatedAfterLapse;
+    uint256 public missedByLapse;
 
     constructor(Guild guild_) {
         guild = guild_;
@@ -191,10 +194,10 @@ contract RecoveryHandler is Test {
         address to = actor(who % ACTORS + (second ? 2 : 1));
         WalletModel storage w = wallets[wallet];
         bytes memory refusal;
-        bool expired = w.destination != address(0) && clock > w.scheduledAt + 9 days;
+        bool expired = _hasExpired(w);
         if (!_isGuardian(w, voter)) {
             refusal = abi.encodeWithSelector(Guild.NotGuardian.selector, wallet, voter);
-        } else if (!expired && votes[wallet][voter] == to) {
+        } else if (!expired && _countedVote(wallet, voter) == to) {
             refusal = abi.encodeWithSelector(Guild.AlreadyApproved.selector, voter, to);
         }
         if (!_send(voter, abi.encodeCall(guild.initiateOrApproveRecovery, (wallet, to)), refusal)) return;
@@ -202,12 +205,17 @@ contract RecoveryHandler is Test {
             _voidRecovery(wallet);
             ++expiredResets;
         }
+        if (votes[wallet][voter] == to) ++repeatedAfterLapse;
         votes[wallet][voter] = to;
+        votedAt[wallet][voter] = clock;
         uint256 agreeing;
+        uint256 everAgreed;
         for (uint256 i; i < ACTORS; ++i) {
-            if (votes[wallet][actor(i)] == to) ++agreeing;
+            if (_countedVote(wallet, actor(i)) == to) ++agreeing;
+            if (votes[wallet][actor(i)] == to) ++everAgreed;
         }
-        if (agreeing == 2 && w.destination != to) {
+        if (agreeing < 2 && everAgreed >= 2 && w.destination != to) ++missedByLapse;
+        if (agreeing >= 2 && w.destination != to) {
             w.destination = to;
             w.scheduledAt = clock;
             w.supplyWhenScheduled = badges.length;
@@ -215,6 +223,7 @@ contract RecoveryHandler is Test {
         }
     }
 
+    /// @dev A lapsed vote is still something the wallet may cancel, as docs/SECURITY.md says.
     function cancel(uint256 who) external onClock {
         address wallet = actor(who);
         bool standing = wallets[wallet].destination != address(0);
@@ -225,7 +234,7 @@ contract RecoveryHandler is Test {
         if (_send(wallet, abi.encodeCall(guild.cancelRecovery, ()), refusal)) _voidRecovery(wallet);
     }
 
-    /// @dev Either a plain step or a jump onto the edges of a scheduled window.
+    /// @dev A plain step, or a jump onto an edge of a scheduled window or of a vote's seven days.
     function advance(uint256 who, uint256 step, uint8 edge) public {
         WalletModel storage w = wallets[actor(who)];
         uint256 target = clock + bound(step, 0, 2 days);
@@ -233,6 +242,10 @@ contract RecoveryHandler is Test {
             uint256 ready = w.scheduledAt + 2 days;
             uint256[4] memory edges = [ready - 1, ready, ready + 7 days, ready + 7 days + 1];
             if (edges[edge % 6] >= clock) target = edges[edge % 6];
+        } else if (edge % 4 < 2) {
+            address voter = w.guardians[step % 3];
+            uint256 lapse = votedAt[actor(who)][voter] + 7 days + edge % 2;
+            if (votes[actor(who)][voter] != address(0) && lapse >= clock) target = lapse;
         }
         clock = target;
         vm.warp(target);
@@ -265,10 +278,12 @@ contract RecoveryHandler is Test {
         if (!batch) _voidRecovery(wallet);
     }
 
-    /// @dev Two votes, a jump into the window and one execution, to reach deep states often.
+    /// @dev Two votes, a jump into the window and one execution, to reach deep states often. One time
+    ///      in four the first vote is in, or just past, its last counted second when the next comes.
     function recoverNow(uint256 who, uint256 seed, uint8 edge) external {
         address[3] memory guardians = wallets[actor(who)].guardians;
         vote(who, uint160(guardians[0]) - 0x90000, edge % 2 == 0);
+        if (edge % 4 == 0) advance(who, 0, uint8(4 + seed % 2));
         vote(who, uint160(guardians[1]) - 0x90000, edge % 2 == 0);
         advance(who, 0, edge);
         execute(who, seed, seed / 7, uint8(seed));
@@ -318,7 +333,7 @@ contract RecoveryHandler is Test {
         assertEq(address(guild).balance, 0, "ether");
     }
 
-    function checkRecoveries() external view {
+    function checkRecoveries() external onClock {
         for (uint256 i; i < ACTORS; ++i) {
             address wallet = actor(i);
             WalletModel memory w = wallets[wallet];
@@ -331,7 +346,11 @@ contract RecoveryHandler is Test {
             assertEq(expiresAt, standing ? w.scheduledAt + 9 days : 0, "expiresAt");
             assertEq(maxTokenId, standing ? w.supplyWhenScheduled : 0, "snapshot");
             for (uint256 j; j < ACTORS; ++j) {
-                assertEq(guild.recoveryApprovalOf(wallet, actor(j)), votes[wallet][actor(j)], "vote");
+                assertEq(
+                    guild.recoveryApprovalOf(wallet, actor(j)),
+                    _hasExpired(wallets[wallet]) ? address(0) : _countedVote(wallet, actor(j)),
+                    "vote"
+                );
             }
             address[3] memory guardians = guild.guardiansOf(wallet);
             for (uint256 j; j < 3; ++j) {
@@ -421,7 +440,17 @@ contract RecoveryHandler is Test {
     function _clearVotes(address wallet) private {
         for (uint256 i; i < ACTORS; ++i) {
             delete votes[wallet][actor(i)];
+            delete votedAt[wallet][actor(i)];
         }
+    }
+
+    function _hasExpired(WalletModel storage w) private view returns (bool) {
+        return w.destination != address(0) && clock > w.scheduledAt + 9 days;
+    }
+
+    /// @dev A vote counts through the seventh day after it was cast.
+    function _countedVote(address wallet, address voter) private view returns (address) {
+        return clock > votedAt[wallet][voter] + 7 days ? address(0) : votes[wallet][voter];
     }
 
     function _isGuardian(WalletModel storage w, address who) private view returns (bool) {
@@ -467,7 +496,7 @@ contract GuildRecoveryInvariantTest is ScoreTestBase {
 
     /// forge-config: default.invariant.runs = 64
     /// forge-config: default.invariant.depth = 100
-    function invariant_OnlyAStandingQuorumSchedulesARecovery() public view {
+    function invariant_OnlyAStandingQuorumSchedulesARecovery() public {
         handler.checkRecoveries();
     }
 
@@ -496,7 +525,37 @@ contract GuildRecoveryInvariantTest is ScoreTestBase {
         assertEq(handler.refusedExpired(), 1);
         handler.vote(0, 3, false);
         assertEq(handler.expiredResets(), 1);
+        // That lone vote lapses, so the next guardian's does not schedule; repeating it does.
+        handler.checkRecoveries();
+        handler.advance(0, 2, 0);
+        handler.checkRecoveries();
+        handler.advance(0, 2, 1);
+        handler.checkRecoveries();
+        handler.vote(0, 1, false);
+        assertEq(handler.missedByLapse(), 1);
+        handler.vote(0, 3, false);
+        assertEq(handler.repeatedAfterLapse(), 1);
+        (address to,) = guild.recoveryOf(handler.actor(0));
+        assertEq(to, handler.actor(1));
         handler.checkBadges();
+        handler.checkRecoveries();
+    }
+
+    /// @dev A vote that no longer counts can still be cancelled, once, and leaves nothing behind.
+    function test_LapsedVoteCanStillBeCancelledOnce() public {
+        handler.vote(0, 1, false);
+        handler.advance(0, 0, 1);
+        address wallet = handler.actor(0);
+        assertEq(guild.recoveryApprovalOf(wallet, handler.actor(1)), address(0));
+        uint256 epoch = guild.epoch(wallet);
+        handler.cancel(0);
+        assertEq(guild.epoch(wallet), epoch + 1);
+        vm.prank(wallet);
+        vm.expectRevert(abi.encodeWithSelector(Guild.NoRecovery.selector, wallet));
+        guild.cancelRecovery();
+        handler.vote(0, 1, false);
+        (address to,) = guild.recoveryOf(wallet);
+        assertEq(to, address(0));
         handler.checkRecoveries();
     }
 }

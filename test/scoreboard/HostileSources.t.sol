@@ -67,8 +67,12 @@ contract Mover is IERC721Receiver {
     }
 
     function onERC721Received(address, address, uint256 id, bytes calldata) external returns (bytes4) {
-        if (msg.sender == address(again)) again.mint();
-        else if (sink != address(0)) IERC721(msg.sender).transferFrom(address(this), sink, id);
+        if (msg.sender == address(again)) {
+            // Once: the source has no limit that would end an endless chain.
+            if (again.balanceOf(address(this)) == 1) again.mint();
+        } else if (sink != address(0)) {
+            IERC721(msg.sender).transferFrom(address(this), sink, id);
+        }
         return IERC721Receiver.onERC721Received.selector;
     }
 }
@@ -144,24 +148,20 @@ contract HostileSourcesTest is ScoreTestBase {
         assertFalse(hook.isQualifiedTopScorer(bob));
     }
 
-    function test_MockSourcesStopAtTheirLimitEvenThroughReentry() public {
-        this.fill(3499);
+    /// @dev The nested mint runs before the outer one returns, and each still gets its own id.
+    function test_ReentrantMockMintsGetDistinctIds() public {
+        vm.prank(alice);
+        assertEq(art.mint(), 1);
         address reentrant = address(new Mover(address(0), art));
         vm.prank(reentrant);
-        // The nested mint takes the turn after the last one, and undoes the whole call.
-        vm.expectRevert(MockRung.MockSupplyExhausted.selector);
-        art.mint();
-        assertEq(art.totalSupply(), 3499);
+        assertEq(art.mint(), 2);
+        assertEq(art.totalSupply(), 3);
+        assertEq(art.ownerOf(2), reentrant);
+        assertEq(art.ownerOf(3), reentrant);
+        assertEq(art.balanceOf(reentrant), 2);
         vm.prank(alice);
-        assertEq(art.mint(), 3500);
-        vm.prank(alice);
-        vm.expectRevert(MockRung.MockSupplyExhausted.selector);
-        art.mint();
-        assertEq(art.totalSupply(), art.MOCK_SUPPLY_LIMIT());
-        vm.prank(alice);
-        assertEq(sound.mint(), 1);
-        // Both limits together leave the scoreboard room for later house collections.
-        assertLt(2 * art.MOCK_SUPPLY_LIMIT(), hook.MAX_SUPPLY());
+        assertEq(art.mint(), 4);
+        assertEq(sound.totalSupply(), 0);
     }
 
     function test_MockSourceRefusesAContractThatCannotHoldTokens() public {
@@ -169,14 +169,6 @@ contract HostileSourcesTest is ScoreTestBase {
         vm.expectRevert(abi.encodeWithSelector(IERC721Errors.ERC721InvalidReceiver.selector, address(guild)));
         art.mint();
         assertEq(art.totalSupply(), 0);
-    }
-
-    function fill(uint256 count) external {
-        vm.startPrank(bob);
-        for (uint256 i; i < count; ++i) {
-            art.mint();
-        }
-        vm.stopPrank();
     }
 
     /// @dev Gives the contract its source by transfer, because its callback would move a fresh mint.
