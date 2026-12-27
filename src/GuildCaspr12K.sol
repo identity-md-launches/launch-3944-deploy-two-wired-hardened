@@ -46,6 +46,11 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
         uint256 maxTokenId;
     }
 
+    struct GuardianApproval {
+        address newWallet;
+        uint64 approvedAt;
+    }
+
     /// @notice Emitted once for every badge minted.
     event BadgeMinted(uint256 indexed tokenId, Cohort indexed cohort, uint8 face);
     /// @notice Emitted, with {Locked}, when a badge is locked to an external anchor.
@@ -125,7 +130,8 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
     uint256 public constant RECOVERY_QUORUM = 2;
     /// @notice Time between the quorum and the first moment a recovery can execute.
     uint256 public constant RECOVERY_DELAY = 2 days;
-    /// @notice Executions are allowed through readyAt + RECOVERY_WINDOW, inclusive.
+    /// @notice Executions are allowed through readyAt + RECOVERY_WINDOW, inclusive. A guardian approval
+    ///         that has not reached a quorum counts through its own time + RECOVERY_WINDOW, inclusive.
     uint256 public constant RECOVERY_WINDOW = 7 days;
 
     /// @dev One basis point of a weight of 1e18.
@@ -154,8 +160,8 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
     mapping(uint256 tokenId => bytes32 labelHash) private _tileLabels;
     mapping(address wallet => address[3] guardians) private _guardians;
     mapping(address wallet => mapping(uint256 epoch => Recovery recovery)) private _recoveries;
-    mapping(address wallet => mapping(uint256 epoch => mapping(address guardian => address newWallet))) private
-        _approvedNewWallet;
+    mapping(address wallet => mapping(uint256 epoch => mapping(address guardian => GuardianApproval approval))) private
+        _approvals;
 
     /// @param scoreboardHook_ Scoreboard that gates GAME_LEADERS.
     /// @param authority_ The wallet that may mint IMD_EXCLUSIVE.
@@ -271,11 +277,12 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
     }
 
     /// @notice As a guardian of `wallet`, approve moving its badges to `newWallet`.
-    /// @dev A guardian has one standing approval, and a later one replaces it. The second approval on
-    ///      one new wallet starts the timelock and uses up every approval given so far. A scheduled
-    ///      recovery stands until it expires, {executeBadgeRecovery} ends it, the wallet voids it, or
-    ///      two fresh approvals on another wallet replace it. The first approval after expiry starts
-    ///      a new epoch, so no stale vote can renew an expired recovery.
+    /// @dev A guardian has one standing approval, and a later one replaces it. An approval counts for
+    ///      {RECOVERY_WINDOW} from the moment it is given; after that the guardian may give it again.
+    ///      The second counted approval on one new wallet starts the timelock and uses up every
+    ///      approval given so far. A scheduled recovery stands until it expires, {executeBadgeRecovery}
+    ///      ends it, the wallet voids it, or two fresh approvals on another wallet replace it. The first
+    ///      approval after expiry starts a new epoch, so no stale vote can renew an expired recovery.
     function initiateOrApproveRecovery(address wallet, address newWallet) external {
         address[3] memory guardians = _guardians[wallet];
         if (msg.sender != guardians[0] && msg.sender != guardians[1] && msg.sender != guardians[2]) {
@@ -284,18 +291,15 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
         if (newWallet == address(0) || newWallet == wallet) revert InvalidNewWallet(newWallet);
 
         uint256 current = epoch[wallet];
-        Recovery storage previous = _recoveries[wallet][current];
-        if (previous.newWallet != address(0) && block.timestamp > uint256(previous.readyAt) + RECOVERY_WINDOW) {
-            current = ++epoch[wallet];
-        }
-        mapping(address guardian => address) storage approved = _approvedNewWallet[wallet][current];
-        if (approved[msg.sender] == newWallet) revert AlreadyApproved(msg.sender, newWallet);
-        approved[msg.sender] = newWallet;
+        if (_isExpired(_recoveries[wallet][current])) current = ++epoch[wallet];
+        mapping(address guardian => GuardianApproval) storage approved = _approvals[wallet][current];
+        if (_countedApproval(approved[msg.sender]) == newWallet) revert AlreadyApproved(msg.sender, newWallet);
+        approved[msg.sender] = GuardianApproval({newWallet: newWallet, approvedAt: uint64(block.timestamp)});
         emit RecoveryApproved(wallet, newWallet, msg.sender, current);
 
         uint256 approvals;
         for (uint256 i; i < 3; ++i) {
-            if (approved[guardians[i]] == newWallet) ++approvals;
+            if (_countedApproval(approved[guardians[i]]) == newWallet) ++approvals;
         }
         Recovery storage recovery = _recoveries[wallet][current];
         if (approvals >= RECOVERY_QUORUM && recovery.newWallet != newWallet) {
@@ -315,10 +319,10 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
     function cancelRecovery() external {
         address[3] memory guardians = _guardians[msg.sender];
         uint256 current = epoch[msg.sender];
-        mapping(address guardian => address) storage approved = _approvedNewWallet[msg.sender][current];
+        mapping(address guardian => GuardianApproval) storage approved = _approvals[msg.sender][current];
         if (
-            _recoveries[msg.sender][current].newWallet == address(0) && approved[guardians[0]] == address(0)
-                && approved[guardians[1]] == address(0) && approved[guardians[2]] == address(0)
+            _recoveries[msg.sender][current].newWallet == address(0) && approved[guardians[0]].newWallet == address(0)
+                && approved[guardians[1]].newWallet == address(0) && approved[guardians[2]].newWallet == address(0)
         ) revert NoRecovery(msg.sender);
         emit RecoveryCancelled(msg.sender, ++epoch[msg.sender]);
     }
@@ -427,8 +431,12 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
 
     /// @notice The new wallet a guardian's counted approval names for `wallet`, or zero. Scheduling a
     ///         recovery and a new epoch both clear it.
+    /// @dev Zero as well once the approval is older than {RECOVERY_WINDOW}, and for every approval of
+    ///      an epoch whose scheduled recovery has expired: the next vote will not count either.
     function recoveryApprovalOf(address wallet, address guardian) external view returns (address) {
-        return _approvedNewWallet[wallet][epoch[wallet]][guardian];
+        uint256 current = epoch[wallet];
+        if (_isExpired(_recoveries[wallet][current])) return address(0);
+        return _countedApproval(_approvals[wallet][current][guardian]);
     }
 
     /// @notice The scheduled recovery of `wallet`, both zero if there is none.
@@ -524,6 +532,17 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
         --cohortLockedCount[badge.cohort];
         emit Unlocked(tokenId);
         emit MetadataUpdate(tokenId);
+    }
+
+    /// @dev Whether a recovery was scheduled and its execution window has closed.
+    function _isExpired(Recovery storage recovery) private view returns (bool) {
+        return recovery.newWallet != address(0) && block.timestamp > uint256(recovery.readyAt) + RECOVERY_WINDOW;
+    }
+
+    /// @dev The new wallet an approval names while it counts, or zero once it has lapsed.
+    function _countedApproval(GuardianApproval storage approval) private view returns (address) {
+        if (block.timestamp > uint256(approval.approvedAt) + RECOVERY_WINDOW) return address(0);
+        return approval.newWallet;
     }
 
     /// @dev Snapshot the authorization before a final execution advances the epoch.

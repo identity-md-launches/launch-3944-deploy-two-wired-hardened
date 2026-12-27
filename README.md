@@ -24,6 +24,7 @@ deployment: the IdentityMD launch service deploys accepted bytecode and publishe
 | Evidence pointer | 1–256 **bytes**, signed as `keccak256(bytes(pointer))` |
 | Ranking | Best verified score per player; 3,000 seats; earlier best receipt wins ties |
 | Recovery | 2 of 3 guardians, two-day delay, seven-day execution window after readiness |
+| Guardian approval | Counts for seven days from the moment it is given, then lapses |
 | Recovery cutoff | Global highest minted Guild token ID when quorum schedules recovery |
 | Compiler | Solidity 0.8.26, Cancun, optimizer 200 runs, via IR, metadata hash disabled |
 
@@ -40,7 +41,9 @@ forge fmt --check
 
 Tests do not read or set environment variables, use RPC forks, broadcast, or run external programs.
 The only filesystem permission is read access to `test/fixtures`, used to compare every CASPr
-coordinate against the original JSON. `test/scratch` is excluded and is not needed to build or test.
+coordinate against the original JSON. `test/scratch` is git-ignored working space and is not needed to
+build or test; a test placed there is compiled and run like any other. `forge fmt` skips `lib/`, so the
+vendored dependencies stay byte-identical to the snapshot recorded in `docs/vendor-sha256.txt`.
 The large local gas limit permits full-supply tests to batch many independent user transactions;
 it does not change deployed code or the network's transaction gas limit.
 
@@ -62,12 +65,16 @@ The hook creates `MasterCountNFT(address(this))` internally. As in the original 
 Guild's immutable hook. There are four named applications and five runtime contracts in this
 deployment. This scoreboard is not a Uniswap hook.
 
-The two sources are the existing free-mint Sepolia exercise collections, each capped at **3,500**:
-Mock Plane Art / MART and Mock Plane Sound / MSOUND. They start empty, are registered by the hook's
-constructor, and do not grant source NFTs to any guessed recipient. Anyone can call their `mint()`.
-Their combined 7,000-source capacity intentionally leaves room in the 100,000 receipt cap for later
-house collections certified by the direct authority. These mocks provide testing provenance, not
-proof of independent artistic work or identity. No audio is embedded or generated.
+The two sources are the free-mint Sepolia exercise collections Mock Plane Art / MART and Mock Plane
+Sound / MSOUND. They start empty, are registered by the hook's constructor, and do not grant source
+NFTs to any guessed recipient. Anyone can call their `mint()`, any number of times, for gas only.
+Unlike the original project's mocks they have **no supply limit**: a 3,500 limit on an open mint let
+one caller take every source of both collections and close score minting, and with it the
+GAME_LEADERS cohort, to every other wallet. A source token alone grants nothing. Each receipt still
+needs the direct authority's certificate for that player and that source token, each source token
+is redeemable once, and the hook's counter enforces the 100,000 receipt cap whichever collections
+the receipts draw on. These mocks provide testing provenance, not proof of independent artistic
+work or identity. No audio is embedded or generated.
 
 Constructors accept static arguments only. Dependency code and ERC-721 ownership are checked at
 redemption, so factory deployment also works when referenced addresses are predicted but not yet
@@ -112,7 +119,13 @@ The four cohorts retain their existing behavior:
 | 2 GAME_LEADERS | Current qualification on the real hook; one mint per player address |
 | 3 ATPROTO_BRIDGE | Caller supplies an unused `did:plc:` plus 24 lowercase base32 characters |
 
-DID bindings are holder assertions, not authentication of a PLC account. A normal transfer to a
+DID bindings are holder assertions, not authentication of a PLC account. A binding is also
+exclusive and first come, first served, exactly as in the original Guild: `did:plc` identifiers are
+public, so anyone can bind a DID they do not control, and while that badge keeps it every other
+`mintAtprotoBridge` or `bindAtDid` with the same DID reverts with `DidInUse`. Nobody, including the
+authority, can move or clear another holder's binding. `tokenIdOfDid`, `atDidOf` and the metadata
+therefore say only which badge claimed a DID first; applications must verify control of the DID
+off chain before relying on them. A normal transfer to a
 different wallet clears its DID; recovery preserves it. The holder can rebind or change its tile
 label. Badges start unlocked, support ERC-721 approvals and transfers, and can be holder-locked
 or locked to an external badge anchor. Locked badges cannot transfer through ordinary ERC-721
@@ -148,6 +161,14 @@ A wallet chooses three distinct, nonzero guardians excluding itself. Two distinc
 one different nonzero destination schedule recovery. At quorum the contract stores `readyAt =
 block.timestamp + 2 days` and `maxTokenId = totalSupply`.
 
+An approval that has not reached a quorum is time-bounded too. It counts from its own timestamp
+through `+ 7 days` (`RECOVERY_WINDOW`), inclusive; one second later it no longer counts towards a
+quorum, so one old vote can never combine with a single new one. The two approvals must therefore
+fall within seven days of each other. A guardian whose approval lapsed may give it again, for the
+same destination or another. `recoveryApprovalOf(wallet, guardian)` returns only an approval the
+next vote would count: zero once it has lapsed, and zero for every vote of an epoch whose schedule
+has expired.
+
 Only that destination can execute. Both `executeBadgeRecovery` and `executeBadgeRecoveryBatch`
 require `readyAt <= block.timestamp <= readyAt + 7 days`. One second later both revert with
 `RecoveryExpired(expiresAt)`. Every listed ID must be at or below the scheduling snapshot or the
@@ -180,7 +201,8 @@ no removal or signer rotation. A compromised authority can certify false scores 
 sources. Loss of that key prevents new certificates; no factory or administrator can replace it.
 
 Holders are responsible for their chosen anchors and guardians, monitoring schedules during the
-two-day delay, and submitting all intended batches within the seven-day execution window. Two
+two-day delay, and submitting all intended batches within the seven-day execution window.
+Guardians must give their two approvals within seven days of each other. Two
 colluding guardians can move eligible badges after the delay if the holder does not cancel.
 The authority must ensure `mintImdExclusive` recipients can manage ERC-721 tokens: the preserved
 Guild mint/recovery paths do not invoke receiver callbacks. Other recipients should initiate their

@@ -87,9 +87,10 @@ contract RecoveryFuzzTest is Test {
         assertEq(readyAtAfter, readyAt);
     }
 
-    /// @dev The quorum comes at a random time after the first approval, the execution within three
-    ///      seconds of the 2 days, for a badge in any lock state. Only the new wallet can execute,
-    ///      once, and lock state, anchor, count and weight come through unchanged.
+    /// @dev The quorum comes at a random time after the first approval, while that approval still
+    ///      counts, and the execution within three seconds of the 2 days, for a badge in any lock
+    ///      state. Only the new wallet can execute, once, and lock state, anchor, count and weight
+    ///      come through unchanged.
     /// forge-config: default.fuzz.runs = 1000
     function testFuzz_ExecutionToTheSecondKeepsLock(uint256 gap, uint256 offset, uint256 lockKind) public {
         address anchor = address(new FuzzAnchor());
@@ -103,7 +104,7 @@ contract RecoveryFuzzTest is Test {
 
         vm.prank(g1);
         guild.initiateOrApproveRecovery(alice, newWallet);
-        vm.warp(vm.getBlockTimestamp() + bound(gap, 0, 365 days));
+        vm.warp(vm.getBlockTimestamp() + bound(gap, 0, guild.RECOVERY_WINDOW()));
         vm.prank(g3);
         guild.initiateOrApproveRecovery(alice, newWallet);
         uint256 readyAt = vm.getBlockTimestamp() + 2 days;

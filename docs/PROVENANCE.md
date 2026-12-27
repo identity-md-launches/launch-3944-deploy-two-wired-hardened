@@ -8,14 +8,16 @@ deployment instructions, old addresses and manifests are not carried into this l
 | [Original scoreboard project](https://github.com/identity-md-launches/launch-3929-build-test-foundry-unit) | `91d9c9b9fcc8f605d5b9983b952fd8b137f6ec14` |
 | [Original Guild project](https://github.com/identity-md-launches/launch-3932-deploy-goal-s-two-contracts) | `1623458e7755379d6fc2f36da598a49046133fba` |
 
-From the scoreboard project: `MasterCountNFT`, `TopScorers`, and the two `MockRung` sources retain
-their behavior. `HouseCollections` and `MasterScoreboardHook` are upgraded to the version-2,
+From the scoreboard project: `MasterCountNFT` and `TopScorers` retain their behavior. The two
+`MockRung` sources keep their names, symbols, open free `mint()` and sequential ids, but the
+original 3,500-per-collection limit (`MOCK_SUPPLY_LIMIT`, `MockSupplyExhausted`) is removed, because
+it let one caller close both registered sources to everyone else. `HouseCollections` and `MasterScoreboardHook` are upgraded to the version-2,
 pointer-bound signed authorization and atomic mint flow. The old deployment rehearsal's signing
 key and test hook are not part of the new deployment script.
 
 From the Guild project: `GuildCaspr12K`, `CasprFaces`, interfaces, fixture, and Guild tests form the
-baseline. Recovery now has expiry and the scheduling snapshot; tests expecting the old indefinite
-schedule have been updated. Isolated Guild unit tests use a test-only `QualificationStub` under
+baseline. Recovery now has expiry, the scheduling snapshot and seven-day guardian approvals; tests
+expecting the old indefinite schedule or an indefinitely standing approval have been updated. Isolated Guild unit tests use a test-only `QualificationStub` under
 `test/helpers`; production sources and the deployment script do not import it. The new integration,
 callback, ranking, and stateful invariant tests connect Guild to the full scoreboard implementation.
 
@@ -51,4 +53,6 @@ sha256sum -c docs/vendor-sha256.txt
 ```
 
 Dependency checksums describe the actual delivered snapshots, rather than relying on a moving
-package version or branch name. Dependency files have not been edited.
+package version or branch name. Dependency files have not been edited: every one is byte-identical
+to the Guild snapshot above, where the same checksum list also passes. `foundry.toml` excludes
+`lib/**/*.sol` from `forge fmt` so that a formatting pass cannot re-lay-out them.

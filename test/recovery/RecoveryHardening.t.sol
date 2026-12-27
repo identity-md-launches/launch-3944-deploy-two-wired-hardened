@@ -261,4 +261,112 @@ contract RecoveryHardeningTest is ScoreTestBase {
         vm.expectRevert(abi.encodeWithSelector(Guild.TokenAfterRecoverySnapshot.selector, id, 0));
         _execute(_one(id), true);
     }
+
+    function test_LoneApprovalLapsesAfterTheRecoveryWindow() public {
+        uint256 id = _proof(alice);
+        _approve(g1, destination);
+        assertEq(guild.recoveryApprovalOf(alice, g1), destination);
+
+        // Counted through the last second of the window: the second vote there still schedules.
+        uint256 snapshot = vm.snapshotState();
+        vm.warp(block.timestamp + 7 days);
+        assertEq(guild.recoveryApprovalOf(alice, g1), destination);
+        _approve(g2, destination);
+        (address scheduled,) = guild.recoveryOf(alice);
+        assertEq(scheduled, destination);
+        vm.revertToState(snapshot);
+
+        // One second later the old vote no longer counts, however long ago it was cast.
+        vm.warp(block.timestamp + 7 days + 1);
+        assertEq(guild.recoveryApprovalOf(alice, g1), address(0));
+        vm.warp(block.timestamp + 1095 days);
+        _approve(g2, destination);
+        (scheduled,) = guild.recoveryOf(alice);
+        assertEq(scheduled, address(0));
+        (uint256 expiresAt, uint256 maxId) = guild.recoveryBounds(alice);
+        assertEq(expiresAt, 0);
+        assertEq(maxId, 0);
+        vm.prank(destination);
+        vm.expectRevert(abi.encodeWithSelector(Guild.NoRecovery.selector, alice));
+        guild.executeBadgeRecovery(alice, _one(id));
+
+        // The lapsed guardian may approve the same wallet again; with g2's live vote that is a quorum.
+        _approve(g1, destination);
+        uint256 readyAt;
+        (scheduled, readyAt) = guild.recoveryOf(alice);
+        assertEq(scheduled, destination);
+        assertEq(readyAt, block.timestamp + 2 days);
+        assertEq(guild.epoch(alice), 1);
+        vm.warp(readyAt);
+        _execute(_one(id), false);
+        assertEq(guild.ownerOf(id), destination);
+    }
+
+    function test_LiveApprovalCannotBeRepeatedButALapsedOneCan() public {
+        _approve(g1, destination);
+        vm.warp(block.timestamp + 7 days);
+        vm.prank(g1);
+        vm.expectRevert(abi.encodeWithSelector(Guild.AlreadyApproved.selector, g1, destination));
+        guild.initiateOrApproveRecovery(alice, destination);
+        vm.warp(block.timestamp + 1);
+        _approve(g1, destination);
+        assertEq(guild.recoveryApprovalOf(alice, g1), destination);
+        (address scheduled,) = guild.recoveryOf(alice);
+        assertEq(scheduled, address(0));
+    }
+
+    function test_LapsedLeftoverVoteCannotHelpReplaceALiveSchedule() public {
+        address other = makeAddr("other destination");
+        uint256 start = block.timestamp;
+        uint256 readyAt = _schedule(destination);
+        _approve(g3, other);
+        // The schedule lives until readyAt + 7 days; g3's vote for another wallet only until start + 7 days.
+        vm.warp(start + 7 days + 1);
+        assertEq(guild.recoveryApprovalOf(alice, g3), address(0));
+        _approve(g1, other);
+        (address scheduled, uint256 unchangedReadyAt) = guild.recoveryOf(alice);
+        assertEq(scheduled, destination);
+        assertEq(unchangedReadyAt, readyAt);
+        // A second fresh vote does replace it, with a fresh delay.
+        _approve(g2, other);
+        (scheduled, unchangedReadyAt) = guild.recoveryOf(alice);
+        assertEq(scheduled, other);
+        assertEq(unchangedReadyAt, block.timestamp + 2 days);
+    }
+
+    function test_ApprovalViewMatchesWhatTheNextVoteCountsAfterExpiry() public {
+        address other = makeAddr("other destination");
+        uint256 readyAt = _schedule(destination);
+        // Cast late in the schedule, so only the schedule's expiry can void it below.
+        vm.warp(readyAt + 6 days);
+        _approve(g3, other);
+        assertEq(guild.recoveryApprovalOf(alice, g3), other);
+        vm.warp(readyAt + 7 days);
+        assertEq(guild.recoveryApprovalOf(alice, g3), other);
+
+        vm.warp(readyAt + 7 days + 1);
+        // The schedule has expired: its epoch's votes are void and the view says so before any write.
+        assertEq(guild.recoveryApprovalOf(alice, g3), address(0));
+        assertEq(guild.epoch(alice), 1);
+        _approve(g1, other);
+        assertEq(guild.epoch(alice), 2);
+        assertEq(guild.recoveryApprovalOf(alice, g3), address(0));
+        assertEq(guild.recoveryApprovalOf(alice, g1), other);
+        (address scheduled,) = guild.recoveryOf(alice);
+        assertEq(scheduled, address(0));
+    }
+
+    function testFuzz_SecondVoteSchedulesOnlyWhileTheFirstStillCounts(uint256 gap) public {
+        gap = bound(gap, 0, 30 days);
+        _approve(g1, destination);
+        vm.warp(block.timestamp + gap);
+        _approve(g3, destination);
+        (address scheduled, uint256 readyAt) = guild.recoveryOf(alice);
+        bool counted = gap <= guild.RECOVERY_WINDOW();
+        assertEq(scheduled, counted ? destination : address(0));
+        assertEq(readyAt, counted ? block.timestamp + 2 days : 0);
+        assertEq(guild.recoveryApprovalOf(alice, g1), address(0));
+        // Used up by the quorum, or still standing alone.
+        assertEq(guild.recoveryApprovalOf(alice, g3), counted ? address(0) : destination);
+    }
 }

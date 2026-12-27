@@ -68,6 +68,15 @@ first execution, and also works for a zero-supply snapshot. Both final and batch
 post-quorum mints. Tests cover mixed valid/invalid lists, the exact expiry second, one second later,
 and retries after failure.
 
+A guardian approval is stored with its timestamp and counts towards a quorum only through that
+timestamp plus `RECOVERY_WINDOW`, inclusive. A lone approval therefore cannot wait indefinitely for
+a second guardian, and a leftover vote for another destination cannot outlive its own seven days
+under a live schedule. A lapsed guardian can approve again. `recoveryApprovalOf` applies the same
+rule as the write path, and also returns zero for votes of an epoch whose schedule has expired,
+which the next vote would discard. `cancelRecovery` still accepts a wallet whose only stored state
+is a lapsed approval. Tests cover the exact last counted second, the next second, a three-year-old
+vote, re-approval after lapse, and a fuzzed gap between the two votes.
+
 An expired recovery cannot be resurrected by leftover votes: the first post-expiry guardian vote
 advances the epoch before recording the vote. Two fresh votes are then needed, followed by the full
 delay. A replacement destination similarly needs a fresh quorum. Cancellation and changing
@@ -80,6 +89,11 @@ may be recovered again within that schedule. The holder can cancel; batch recove
 indefinite authorization. These are consequences of the requested mint-ID snapshot model.
 
 ## Mathematical and supply properties
+
+The two registered mock sources are open, free and have no supply limit, so no caller can exhaust
+them for others; a test mints 3,500 of each from one address and then takes two other players
+through source mint, both score paths and the Guild's GAME_LEADERS mint. Holding sources grants
+nothing without the authority's certificate for that player and token.
 
 The counter enforces the 100,000 receipt cap and accepts only its immutable hook. The cap boundary
 test advances the actual counter under a test impersonation of that hook, rather than issuing
@@ -106,6 +120,14 @@ assumptions. This repository supplies no signing service, proof of game executio
 verification, key custody, evidence hosting or independent audit. Certificates used in tests are
 signed by a locally generated test authority in a subclass of the same abstract implementation;
 no production private key is present or required.
+
+A DID binding is unauthenticated and exclusive, as in the original Guild whose interface is
+preserved. Whoever binds a `did:plc` first holds it until that badge is transferred or rebound, and
+can keep it indefinitely by locking the badge; the person who controls the DID cannot displace the
+claim and nobody can do it for them. An observer of a pending transaction can take the DID first.
+No funds or other badges are affected. Proof of DID control (a signed claim or a commitment step)
+would change the preserved mint flow or add an authority power, and is left as a decision for the
+requester. Consumers must treat `tokenIdOfDid` as a first claim, not as identity.
 
 There is no administration that can repair a bad anchor, revoked/lost direct key, or colluding
 guardian quorum. The two-day cancellation opportunity requires the original wallet to remain

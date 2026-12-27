@@ -13,7 +13,6 @@ via_ir = true
 fs_permissions = [{ access = "read", path = "./test/fixtures" }]
 # Full-cap tests batch many separate users' transactions in one local EVM call.
 gas_limit = 3_500_000_000
-skip = ["test/scratch/**"]
 
 [profile.default.fuzz]
 runs = 256
@@ -23,3 +22,6 @@ runs = 64
 depth = 64
 fail_on_revert = true
 
+# Vendored dependencies stay byte-identical to their pinned snapshot (docs/vendor-sha256.txt).
+[fmt]
+ignore = ["lib/**/*.sol"]
