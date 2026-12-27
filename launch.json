@@ -1,0 +1,28 @@
+{
+  "kind": "evm_contracts",
+  "contracts": [
+    {
+      "contract": "MockArtRung",
+      "constructorArgs": []
+    },
+    {
+      "contract": "MockSoundRung",
+      "constructorArgs": []
+    },
+    {
+      "contract": "MasterScoreboardHook",
+      "constructorArgs": [
+        "$contract:MockArtRung",
+        "$contract:MockSoundRung"
+      ]
+    },
+    {
+      "contract": "GuildCaspr12K",
+      "constructorArgs": [
+        "$contract:MasterScoreboardHook",
+        "0x293a101C65A367263141E0F354f1c6fCD190CEf3"
+      ]
+    }
+  ],
+  "notes": "Contracts-only Sepolia (chain id 11155111) deployment of four applications in constructor dependency order, matching script/DeploySepolia.s.sol. No ERC-20 token, pool, Safe, proxy, ETH funding or initialization call. (1) MockArtRung (Mock Plane Art / MART) and (2) MockSoundRung (Mock Plane Sound / MSOUND): the two Sepolia MockRung source ERC-721 collections, no constructor arguments, open free mint capped at 3,500 each, no owner. (3) MasterScoreboardHook(firstCollection, secondCollection): ERC-721 'Master Scoreboard Counter' / MCOUNT, cap 100,000, free gas-only mint via scoreboardMintWithSig (1 TX) or attestScore + scoreboardMint (2 TX). Its constructor registers the two mock collections and creates MasterCountNFT(address(this)) internally, so MasterCountNFT is a fifth runtime contract but is not listed or deployed separately. The EIP-712 signing authority 0x293a101C65A367263141E0F354f1c6fCD190CEf3 is fixed in the hook's bytecode and is not a constructor argument; the hook has no owner, signer rotation or administrative mint. This scoreboard is not a Uniswap hook and needs no mined address. (4) GuildCaspr12K(scoreboardHook_, authority_): ERC-721 'CASPr Guild Badges' / CASPR, 12,000 badges across 4 cohorts of 3,000, free gas-only mint. scoreboardHook_ is the MasterScoreboardHook deployed above (real hook, no mock); authority_ is the address the brief names, 0x293a101C65A367263141E0F354f1c6fCD190CEf3, written as a static word, the only wallet that may call mintImdExclusive. It is the same address as the launch owner and the same key the hook hard-codes. Neither argument can be changed after deployment. The factory (msg.sender in constructors) receives no role in any contract. Constructors make no external calls to their dependencies; collection interface and token ownership are checked at redemption. No owner-settable values are pending after launch. Collectable badge and scoreboard receipts only."
+}
